@@ -35,7 +35,7 @@ function CacheSettings() {
 			const url = `/api/attach-formats/cache${query === "" ? "" : `?${query}`}`;
 			const response = await fetch(url);
 			const payload = await response.json();
-			if (payload?.ok !== true) throw new Error(payload?.error?.message ?? "读取缓存失败");
+			if (payload?.ok !== true) throw new Error(payload?.error?.message ?? "Failed to read the cache");
 			setState({ loading: false, docs: payload.docs ?? [], sizeBytes: payload.sizeBytes ?? 0, error: null, busy: null });
 		} catch (error) {
 			setState({ loading: false, docs: [], sizeBytes: 0, error: error instanceof Error ? error.message : String(error), busy: null });
@@ -85,7 +85,7 @@ function CacheSettings() {
 				body: JSON.stringify({ cwd: currentCwd(), sessionId: currentSessionId(), ...body })
 			});
 			const payload = await response.json();
-			if (payload?.ok !== true) throw new Error(payload?.error?.message ?? "操作失败");
+			if (payload?.ok !== true) throw new Error(payload?.error?.message ?? "Operation failed");
 		} catch (error) {
 			setState((current) => ({ ...current, error: error instanceof Error ? error.message : String(error) }));
 		} finally {
@@ -135,12 +135,12 @@ function CacheSettings() {
 				body: JSON.stringify({ cwd, sessionId, expectedRevision: cfgRevisionRef.current, ...patch })
 			});
 			const p = await r.json();
-			if (p?.ok !== true) throw new Error(p?.error?.message ?? "保存失败");
+			if (p?.ok !== true) throw new Error(p?.error?.message ?? "Save failed");
 			setCfg(p.config);
 			cfgRevisionRef.current = typeof p.revision === "number" ? p.revision : cfgRevisionRef.current + 1;
 			const moved = typeof p.secretsMoved === "number" ? p.secretsMoved : 0;
 			if (moved > 0) {
-				setCfgNote(`已把 ${moved} 个密钥移入 dsh 凭据库（配置文件仅保留引用，删除后可重新填写）`);
+				setCfgNote(`Moved ${moved} secret(s) into the dsh credential store (the config file keeps only references; delete one to enter it again)`);
 				setTimeout(() => setCfgNote(null), 6000);
 			}
 		} catch (e) {
@@ -159,34 +159,34 @@ function CacheSettings() {
 		return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
 	};
 	const ocrProviders = [
-		{ v: "auto", l: "自动（已配置的优先）" },
-		{ v: "deepseek", l: "DeepSeek Vision（零配置，复用宿主 Key）⭐" },
-		{ v: "baidu", l: "百度 OCR（免费 1000 次/月）" },
-		{ v: "aliyun", l: "阿里云 OCR（AppCode）" },
-		{ v: "tencent", l: "腾讯云 OCR" },
+		{ v: "auto", l: "Auto (configured providers first)" },
+		{ v: "deepseek", l: "DeepSeek Vision (zero config, reuses the host Key) ⭐" },
+		{ v: "baidu", l: "Baidu OCR (free 1000 calls/month)" },
+		{ v: "aliyun", l: "Aliyun OCR (AppCode)" },
+		{ v: "tencent", l: "Tencent Cloud OCR" },
 		{ v: "azure", l: "Azure Document Intelligence" },
-		{ v: "volc", l: "火山引擎 OCR" },
-		{ v: "vlm", l: "通用 VLM（Qwen-VL / GPT-4o / GLM-4V）" },
-		{ v: "tesseract-js", l: "本地 tesseract.js（离线，~5MB）" },
-		{ v: "off", l: "关闭 OCR（仅页面图）" }
+		{ v: "volc", l: "Volcengine OCR" },
+		{ v: "vlm", l: "Generic VLM (Qwen-VL / GPT-4o / GLM-4V)" },
+		{ v: "tesseract-js", l: "Local tesseract.js (offline, ~5MB)" },
+		{ v: "off", l: "OCR off (page images only)" }
 	];
 	const docProviders = [
-		{ v: "auto", l: "自动（有 URL 则用）" },
-		{ v: "custom", l: "自定义服务" },
+		{ v: "auto", l: "Auto (use if a URL is set)" },
+		{ v: "custom", l: "Custom service" },
 		{ v: "paddle", l: "PaddleOCR PP-StructureV3" },
 		{ v: "mineru", l: "MinerU" },
 		{ v: "marker", l: "Marker" },
 		{ v: "docling", l: "Docling" },
-		{ v: "off", l: "关闭外部解析" }
+		{ v: "off", l: "External parsing off" }
 	];
 	const ocrHelp = {
-		deepseek: "零配置：自动复用 dsh 已配的 DeepSeek API Key（.credentials.yaml），表格自动转 GFM；无需另配，失败回退本地",
-		baidu: "百度智能云 → 文字识别 → 创建应用，填 API Key / Secret Key",
-		aliyun: "阿里云市场 → 购买 OCR 服务 → 填 AppCode（Authorization: APPCODE xxx）",
-		tencent: "腾讯云 → 文字识别 → 填 SecretId / SecretKey，Region 如 ap-guangzhou",
-		azure: "Azure Portal → Document Intelligence → 填 Endpoint（https://xxx.cognitiveservices.azure.com）与 Key",
-		volc: "火山引擎 → 文字识别 → 填 AppCode",
-		vlm: "任意 OpenAI 兼容视觉接口（base 如 https://api.openai.com/v1，model 如 gpt-4o）"
+		deepseek: "Zero config: automatically reuses the DeepSeek API Key already configured in dsh (.credentials.yaml), tables are converted to GFM; no extra setup, falls back to local on failure",
+		baidu: "Baidu AI Cloud → Text Recognition → create an app, enter API Key / Secret Key",
+		aliyun: "Aliyun Marketplace → buy an OCR service → enter the AppCode (Authorization: APPCODE xxx)",
+		tencent: "Tencent Cloud → Text Recognition → enter SecretId / SecretKey, Region e.g. ap-guangzhou",
+		azure: "Azure Portal → Document Intelligence → enter the Endpoint (https://xxx.cognitiveservices.azure.com) and Key",
+		volc: "Volcengine → Text Recognition → enter the AppCode",
+		vlm: "Any OpenAI-compatible vision API (base e.g. https://api.openai.com/v1, model e.g. gpt-4o)"
 	};
 	return jsx("div", {
 		className: "dshaf-settings",
@@ -198,12 +198,12 @@ function CacheSettings() {
 					jsxs("div", {
 						className: "dshaf-settings-title",
 						children: [
-							jsx("div", { className: "dshaf-settings-name", children: "附件缓存" }),
+							jsx("div", { className: "dshaf-settings-name", children: "Attachment cache" }),
 							jsx("div", {
 								className: "dshaf-settings-sub",
 								children: state.loading
-									? "读取中…"
-									: `${state.docs.length} 个已转存文档 · 共 ${sizeText}（约 7 天未访问自动清理）`
+									? "Reading…"
+									: `${state.docs.length} document(s) spilled to cache · ${sizeText} total (auto-cleared after about 7 days without access)`
 							})
 						]
 					}),
@@ -212,14 +212,14 @@ function CacheSettings() {
 						className: "dshaf-settings-btn",
 						disabled: state.busy !== null || state.loading,
 						onClick: () => void act("/api/attach-formats/cache/clear"),
-						children: "全部清空"
+						children: "Clear all"
 					})
 				]
 			}, "head"),
 			(cfg !== null) ? jsxs("div", {
 				className: "dshaf-settings-field",
 				children: [
-					jsx("label", { className: "dshaf-settings-label", children: "缓存位置" }),
+					jsx("label", { className: "dshaf-settings-label", children: "Cache location" }),
 					jsx("select", {
 						className: "dshaf-settings-select",
 						value: cfg.cacheLocation ?? "home",
@@ -229,8 +229,8 @@ function CacheSettings() {
 							void saveCfg({ cacheLocation: v });
 						},
 						children: [
-							jsx("option", { value: "home", children: "用户目录（DSH_HOME，默认，不污染工作区）" }, "home"),
-							jsx("option", { value: "workspace", children: "工作区（.dsh-attachments/，模型可用相对路径读取）" }, "workspace")
+							jsx("option", { value: "home", children: "User directory (DSH_HOME, default, keeps the workspace clean)" }, "home"),
+							jsx("option", { value: "workspace", children: "Workspace (.dsh-attachments/, the model can read it with relative paths)" }, "workspace")
 						]
 					})
 				]
@@ -239,7 +239,7 @@ function CacheSettings() {
 				? jsx("div", { className: "dshaf-settings-error", children: state.error }, "error")
 				: null,
 			state.docs.length === 0 && !state.loading
-				? jsx("div", { className: "dshaf-settings-empty", children: "还没有转存的文档——拖入超过 8 万字符的文本或长 PDF 后会出现在这里。" }, "empty")
+				? jsx("div", { className: "dshaf-settings-empty", children: "No documents spilled to cache yet — drop a text file over 80,000 chars or a long PDF and it will show up here." }, "empty")
 				: jsx("div", {
 					className: "dshaf-settings-list",
 					children: state.docs.map((doc) => jsxs("div", {
@@ -251,7 +251,7 @@ function CacheSettings() {
 									jsx("div", { className: "dshaf-settings-rowname", children: doc.name }),
 									jsx("div", {
 										className: "dshaf-settings-rowmeta",
-										children: `${doc.id} · ${doc.pageCount > 0 ? `${doc.pageCount} 页` : `${doc.lineCount} 行`} · ${doc.charCount} 字符 · ${fmt(doc.createdAt)}`
+										children: `${doc.id} · ${doc.pageCount > 0 ? `${doc.pageCount} pages` : `${doc.lineCount} lines`} · ${doc.charCount} chars · ${fmt(doc.createdAt)}`
 									})
 								]
 							}),
@@ -260,7 +260,7 @@ function CacheSettings() {
 								className: "dshaf-settings-btn",
 								disabled: state.busy !== null,
 								onClick: () => void act("/api/attach-formats/cache/delete", { ids: [doc.id] }),
-								children: "删除"
+								children: "Delete"
 							})
 						]
 					}, doc.id))
@@ -269,16 +269,16 @@ function CacheSettings() {
 			jsxs("div", {
 				className: "dshaf-settings-group",
 				children: [
-					jsx("div", { className: "dshaf-settings-group-title", children: "外部服务（可选，<50M 约束：仅轻量 fetch，不捆重模型）" }),
+					jsx("div", { className: "dshaf-settings-group-title", children: "External services (optional, <50M constraint: lightweight fetch only, no heavy models bundled)" }),
 					cfg === null
-						? jsx("div", { className: "dshaf-settings-sub", children: "读取配置中…" })
+						? jsx("div", { className: "dshaf-settings-sub", children: "Loading config…" })
 						: jsxs(Fragment, {
 							children: [
 								// OCR 供应商
 								jsxs("div", {
 									className: "dshaf-settings-field",
 									children: [
-										jsx("label", { className: "dshaf-settings-label", children: "OCR 供应商" }),
+										jsx("label", { className: "dshaf-settings-label", children: "OCR provider" }),
 										jsx("select", {
 											className: "dshaf-settings-select",
 											value: cfg.ocr?.provider ?? "auto",
@@ -301,13 +301,13 @@ function CacheSettings() {
 												children: [
 													jsx("input", {
 														className: "dshaf-settings-input",
-														placeholder: "百度 API Key",
+														placeholder: "Baidu API Key",
 														value: cfg.ocr.baidu.apiKey ?? "",
 														onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, baidu: { ...c.ocr.baidu, apiKey: e.target.value } } }))
 													}),
 													jsx("input", {
 														className: "dshaf-settings-input",
-														placeholder: "百度 Secret Key",
+														placeholder: "Baidu Secret Key",
 														type: "password",
 														value: cfg.ocr.baidu.secretKey ?? "",
 														onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, baidu: { ...c.ocr.baidu, secretKey: e.target.value } } }))
@@ -326,7 +326,7 @@ function CacheSettings() {
 															void saveCfg({ ocr: { baidu: { accurate: v } } });
 														}
 													}),
-													jsx("span", { children: "高精度版（独立免费额度）" })
+													jsx("span", { children: "High-precision version (separate free quota)" })
 												]
 											}),
 											jsx("button", {
@@ -334,7 +334,7 @@ function CacheSettings() {
 												className: "dshaf-settings-btn",
 												disabled: cfgSaving,
 												onClick: () => void saveCfg({ ocr: { baidu: cfg.ocr.baidu } }),
-												children: cfgSaving ? "保存中…" : "保存百度配置"
+												children: cfgSaving ? "Saving…" : "Save Baidu config"
 											})
 										]
 									}, "baidu")
@@ -351,7 +351,7 @@ function CacheSettings() {
 												void saveCfg({ ocr: { deepseekAuto: v } });
 											}
 										}),
-										jsx("span", { children: "auto 时启用 DeepSeek Vision（检测到 Key 即用，按 token 计费）" })
+										jsx("span", { children: "Enable DeepSeek Vision in auto mode (used as soon as a Key is detected, billed by token)" })
 									]
 								}, "ds-auto") : null,
 								(cfg.ocr?.provider === "auto") ? jsxs("label", {
@@ -366,7 +366,7 @@ function CacheSettings() {
 												void saveCfg({ ocr: { crossCloudFallback: v } });
 											}
 										}),
-										jsx("span", { children: "允许失败后转发到另一家云 OCR（默认关闭，避免跨云重复上传）" })
+										jsx("span", { children: "Allow forwarding to another cloud OCR after a failure (off by default, avoids duplicate uploads across clouds)" })
 									]
 								}, "cross-cloud") : null,
 								(cfg.ocr?.provider === "deepseek") ? jsxs("div", {
@@ -375,7 +375,7 @@ function CacheSettings() {
 										jsx("div", { className: "dshaf-settings-hint", children: ocrHelp.deepseek }),
 										jsx("input", {
 											className: "dshaf-settings-input",
-											placeholder: "API Key（留空自动复用宿主 DeepSeek Key）",
+											placeholder: "API Key (leave empty to reuse the host DeepSeek Key)",
 											type: "password",
 											value: cfg.ocr.deepseek?.key ?? "",
 											onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, deepseek: { ...c.ocr.deepseek, key: e.target.value } } }))
@@ -383,11 +383,11 @@ function CacheSettings() {
 										jsxs("div", {
 											className: "dshaf-settings-field",
 											children: [
-												jsx("input", { className: "dshaf-settings-input", placeholder: "Base（默认 https://api.deepseek.com）", value: cfg.ocr.deepseek?.base ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, deepseek: { ...c.ocr.deepseek, base: e.target.value } } })) }),
-												jsx("input", { className: "dshaf-settings-input", placeholder: "Model（默认 deepseek-flash）", value: cfg.ocr.deepseek?.model ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, deepseek: { ...c.ocr.deepseek, model: e.target.value } } })) })
+												jsx("input", { className: "dshaf-settings-input", placeholder: "Base (default https://api.deepseek.com)", value: cfg.ocr.deepseek?.base ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, deepseek: { ...c.ocr.deepseek, base: e.target.value } } })) }),
+												jsx("input", { className: "dshaf-settings-input", placeholder: "Model (default deepseek-flash)", value: cfg.ocr.deepseek?.model ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, deepseek: { ...c.ocr.deepseek, model: e.target.value } } })) })
 											]
 										}),
-										jsx("button", { type: "button", className: "dshaf-settings-btn", disabled: cfgSaving, onClick: () => void saveCfg({ ocr: { deepseek: cfg.ocr.deepseek } }), children: cfgSaving ? "保存中…" : "保存 DeepSeek 配置" })
+										jsx("button", { type: "button", className: "dshaf-settings-btn", disabled: cfgSaving, onClick: () => void saveCfg({ ocr: { deepseek: cfg.ocr.deepseek } }), children: cfgSaving ? "Saving…" : "Save DeepSeek config" })
 									]
 								}, "deepseek") : null,
 								(cfg.ocr?.provider === "aliyun") ? jsxs("div", {
@@ -396,7 +396,7 @@ function CacheSettings() {
 										jsx("div", { className: "dshaf-settings-hint", children: ocrHelp.aliyun }),
 										jsx("input", {
 											className: "dshaf-settings-input",
-											placeholder: "AppCode（阿里云市场 → 已购服务 → AppCode）",
+											placeholder: "AppCode (Aliyun Marketplace → purchased services → AppCode)",
 											value: cfg.ocr.aliyun?.accessKeyId ?? "",
 											onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, aliyun: { ...c.ocr.aliyun, accessKeyId: e.target.value } } }))
 										}),
@@ -405,7 +405,7 @@ function CacheSettings() {
 											className: "dshaf-settings-btn",
 											disabled: cfgSaving,
 											onClick: () => void saveCfg({ ocr: { aliyun: cfg.ocr.aliyun } }),
-											children: cfgSaving ? "保存中…" : "保存阿里云配置"
+											children: cfgSaving ? "Saving…" : "Save Aliyun config"
 										})
 									]
 								}, "aliyun") : null,
@@ -420,17 +420,17 @@ function CacheSettings() {
 												jsx("input", { className: "dshaf-settings-input", placeholder: "SecretKey", type: "password", value: cfg.ocr.tencent?.secretKey ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, tencent: { ...c.ocr.tencent, secretKey: e.target.value } } })) })
 											]
 										}),
-										jsx("input", { className: "dshaf-settings-input", placeholder: "Region（默认 ap-guangzhou）", value: cfg.ocr.tencent?.region ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, tencent: { ...c.ocr.tencent, region: e.target.value } } })) }),
-										jsx("button", { type: "button", className: "dshaf-settings-btn", disabled: cfgSaving, onClick: () => void saveCfg({ ocr: { tencent: cfg.ocr.tencent } }), children: cfgSaving ? "保存中…" : "保存腾讯云配置" })
+										jsx("input", { className: "dshaf-settings-input", placeholder: "Region (default ap-guangzhou)", value: cfg.ocr.tencent?.region ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, tencent: { ...c.ocr.tencent, region: e.target.value } } })) }),
+										jsx("button", { type: "button", className: "dshaf-settings-btn", disabled: cfgSaving, onClick: () => void saveCfg({ ocr: { tencent: cfg.ocr.tencent } }), children: cfgSaving ? "Saving…" : "Save Tencent Cloud config" })
 									]
 								}, "tencent") : null,
 								(cfg.ocr?.provider === "azure") ? jsxs("div", {
 									className: "dshaf-settings-subgroup",
 									children: [
 										jsx("div", { className: "dshaf-settings-hint", children: ocrHelp.azure }),
-										jsx("input", { className: "dshaf-settings-input", placeholder: "Endpoint（https://xxx.cognitiveservices.azure.com）", value: cfg.ocr.azure?.endpoint ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, azure: { ...c.ocr.azure, endpoint: e.target.value } } })) }),
+										jsx("input", { className: "dshaf-settings-input", placeholder: "Endpoint (https://xxx.cognitiveservices.azure.com)", value: cfg.ocr.azure?.endpoint ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, azure: { ...c.ocr.azure, endpoint: e.target.value } } })) }),
 										jsx("input", { className: "dshaf-settings-input", placeholder: "API Key", type: "password", value: cfg.ocr.azure?.apiKey ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, azure: { ...c.ocr.azure, apiKey: e.target.value } } })) }),
-										jsx("button", { type: "button", className: "dshaf-settings-btn", disabled: cfgSaving, onClick: () => void saveCfg({ ocr: { azure: cfg.ocr.azure } }), children: cfgSaving ? "保存中…" : "保存 Azure 配置" })
+										jsx("button", { type: "button", className: "dshaf-settings-btn", disabled: cfgSaving, onClick: () => void saveCfg({ ocr: { azure: cfg.ocr.azure } }), children: cfgSaving ? "Saving…" : "Save Azure config" })
 									]
 								}, "azure") : null,
 								(cfg.ocr?.provider === "volc") ? jsxs("div", {
@@ -438,24 +438,24 @@ function CacheSettings() {
 									children: [
 										jsx("div", { className: "dshaf-settings-hint", children: ocrHelp.volc }),
 										jsx("input", { className: "dshaf-settings-input", placeholder: "AppCode", value: cfg.ocr.volc?.accessKey ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, volc: { ...c.ocr.volc, accessKey: e.target.value } } })) }),
-										jsx("button", { type: "button", className: "dshaf-settings-btn", disabled: cfgSaving, onClick: () => void saveCfg({ ocr: { volc: cfg.ocr.volc } }), children: cfgSaving ? "保存中…" : "保存火山配置" })
+										jsx("button", { type: "button", className: "dshaf-settings-btn", disabled: cfgSaving, onClick: () => void saveCfg({ ocr: { volc: cfg.ocr.volc } }), children: cfgSaving ? "Saving…" : "Save Volcengine config" })
 									]
 								}, "volc") : null,
 								(cfg.ocr?.provider === "vlm") ? jsxs("div", {
 									className: "dshaf-settings-subgroup",
 									children: [
 										jsx("div", { className: "dshaf-settings-hint", children: ocrHelp.vlm }),
-										jsx("input", { className: "dshaf-settings-input", placeholder: "Base URL（https://api.openai.com/v1）", value: cfg.ocr.vlm?.base ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, vlm: { ...c.ocr.vlm, base: e.target.value } } })) }),
-										jsx("input", { className: "dshaf-settings-input", placeholder: "Model（如 gpt-4o / qwen-vl-max / glm-4v）", value: cfg.ocr.vlm?.model ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, vlm: { ...c.ocr.vlm, model: e.target.value } } })) }),
-										jsx("input", { className: "dshaf-settings-input", placeholder: "API Key（可选）", type: "password", value: cfg.ocr.vlm?.key ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, vlm: { ...c.ocr.vlm, key: e.target.value } } })) }),
-										jsx("button", { type: "button", className: "dshaf-settings-btn", disabled: cfgSaving, onClick: () => void saveCfg({ ocr: { vlm: cfg.ocr.vlm } }), children: cfgSaving ? "保存中…" : "保存 VLM 配置" })
+										jsx("input", { className: "dshaf-settings-input", placeholder: "Base URL (https://api.openai.com/v1)", value: cfg.ocr.vlm?.base ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, vlm: { ...c.ocr.vlm, base: e.target.value } } })) }),
+										jsx("input", { className: "dshaf-settings-input", placeholder: "Model (e.g. gpt-4o / qwen-vl-max / glm-4v)", value: cfg.ocr.vlm?.model ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, vlm: { ...c.ocr.vlm, model: e.target.value } } })) }),
+										jsx("input", { className: "dshaf-settings-input", placeholder: "API Key (optional)", type: "password", value: cfg.ocr.vlm?.key ?? "", onChange: (e) => setCfg((c) => ({ ...c, ocr: { ...c.ocr, vlm: { ...c.ocr.vlm, key: e.target.value } } })) }),
+										jsx("button", { type: "button", className: "dshaf-settings-btn", disabled: cfgSaving, onClick: () => void saveCfg({ ocr: { vlm: cfg.ocr.vlm } }), children: cfgSaving ? "Saving…" : "Save VLM config" })
 									]
 								}, "vlm") : null,
 								// 文档解析服务
 								jsxs("div", {
 									className: "dshaf-settings-field",
 									children: [
-										jsx("label", { className: "dshaf-settings-label", children: "文档解析服务" }),
+										jsx("label", { className: "dshaf-settings-label", children: "Document parsing service" }),
 										jsx("select", {
 											className: "dshaf-settings-select",
 											value: cfg.docServer?.provider ?? "auto",
@@ -471,14 +471,14 @@ function CacheSettings() {
 								(cfg.docServer?.provider !== "auto" && cfg.docServer?.provider !== "off") ? jsxs("div", {
 									className: "dshaf-settings-subgroup",
 									children: [
-										jsx("div", { className: "dshaf-settings-hint", children: "POST {URL}/convert  multipart field file → { ok:true, markdown:\"...\" }（兼容 PaddleOCR/MinerU/Marker/Docling）" }),
+										jsx("div", { className: "dshaf-settings-hint", children: "POST {URL}/convert  multipart field file → { ok:true, markdown:\"...\" } (compatible with PaddleOCR/MinerU/Marker/Docling)" }),
 										jsx("input", {
 											className: "dshaf-settings-input",
-											placeholder: "服务地址（如 http://localhost:8000）",
+											placeholder: "Service URL (e.g. http://localhost:8000)",
 											value: cfg.docServer?.url ?? "",
 											onChange: (e) => setCfg((c) => ({ ...c, docServer: { ...c.docServer, url: e.target.value } }))
 										}),
-										jsx("button", { type: "button", className: "dshaf-settings-btn", disabled: cfgSaving, onClick: () => void saveCfg({ docServer: cfg.docServer }), children: cfgSaving ? "保存中…" : "保存解析服务" })
+										jsx("button", { type: "button", className: "dshaf-settings-btn", disabled: cfgSaving, onClick: () => void saveCfg({ docServer: cfg.docServer }), children: cfgSaving ? "Saving…" : "Save parsing service" })
 									]
 								}, "doc") : null,
 								cfgError ? jsx("div", { className: "dshaf-settings-error", children: cfgError }) : null,
