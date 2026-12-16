@@ -6,7 +6,7 @@ import {
   beginIntake, activeSession,
 } from "./session-state.js";
 import { setBus, addChips, setChips, getBusState, getChipsState } from "./bus.js";
-import { attachFilesOfficially, mergeDraftBlocksOfficially, inputShellOf } from "./official-face.js";
+import { attachDraftFiles, attachFilesOfficially, conversationFace, mergeDraftBlocksOfficially, inputShellOf } from "./official-face.js";
 import { convertRemote, resolveWorkspaceRef, fileToPngFile, fileToText } from "./browser-convert.js";
 
 // ---- injection into the native pipeline ------------------------------
@@ -39,13 +39,113 @@ function injectTexts(notes, sessionId = currentSessionId()) {
 }
 
 // ---- send-time merge（发送瞬间把卡片挂进草稿，再走原生提交）----
+/** How long to wait for the host to stage the attached files before giving up. */
+const UPLOAD_WAIT_TIMEOUT_MS = 120_000;
+/**
+ * State of the host's staged uploads for the given draft attachment ids.
+ * Host >= 0.3 exposes `conversation.fileUploads` and rejects a submit while any attached file is
+ * still uploading; older hosts have no such store (and wait for uploads on their own).
+ * @returns {{state: "ready"|"pending"|"error", message?: string}|null}
+ */
+function draftUploadsState(ids) {
+	if (ids.length === 0) return null;
+	const store = conversationFace()?.fileUploads;
+	if (store === undefined || store === null || typeof store.getSnapshot !== "function") return null;
+	let snapshot;
+	try {
+		snapshot = store.getSnapshot();
+	} catch {
+		return null;
+	}
+	if (snapshot === null || typeof snapshot !== "object") return null;
+	let pending = false;
+	let message = null;
+	for (const id of ids) {
+		const upload = snapshot[id];
+		if (upload === undefined) {
+			pending = true;
+			continue;
+		}
+		if (upload.status === "error") message = upload.message || upload.reason || "upload failed";
+		else if (upload.status !== "ready") pending = true;
+	}
+	if (message !== null) return { state: "error", message };
+	return { state: pending ? "pending" : "ready" };
+}
+const uploadWaits = new Map();
+/** Replay the native Enter submit once every attached file has been staged (host upload gate). */
+function waitForUploadsThenSubmit(sessionId, ids) {
+	if (uploadWaits.has(sessionId)) return;
+	const token = { done: false };
+	uploadWaits.set(sessionId, token);
+	const started = Date.now();
+	const finish = (failure) => {
+		if (token.done) return;
+		token.done = true;
+		uploadWaits.delete(sessionId);
+		if (failure !== null) {
+			setBus({ phase: "error", label: "File upload failed", detail: failure }, sessionId);
+			return;
+		}
+		// Give the host a beat to re-render its composer gate (uploadsPending → false) before Enter.
+		setTimeout(() => {
+			if (!submitDraftNatively(sessionId)) {
+				setBus({
+					phase: "error",
+					label: "Could not send the message",
+					detail: "The composer is not available; press Enter to send the message again"
+				}, sessionId);
+			}
+		}, 120);
+	};
+	const tick = () => {
+		if (token.done) return;
+		const uploads = draftUploadsState(ids);
+		if (uploads === null) return finish(null);
+		if (uploads.state === "pending") {
+			if (Date.now() - started > UPLOAD_WAIT_TIMEOUT_MS) {
+				finish("The files did not finish uploading in time; press Send again once they are ready");
+				return;
+			}
+			setTimeout(tick, 120);
+			return;
+		}
+		if (uploads.state === "error") return finish(uploads.message);
+		finish(null);
+	};
+	setTimeout(tick, 0);
+}
+/** Trigger the native submit (the Enter keymap resolves the busy queue/steer preference). */
+function submitDraftNatively(sessionId = currentSessionId()) {
+	const el = composerInput(sessionId);
+	if (el !== null) {
+		try { el.focus({ preventScroll: false }); } catch { /* Focus is best-effort. */ }
+		el.dispatchEvent(new KeyboardEvent("keydown", {
+			key: "Enter", code: "Enter", keyCode: 13, which: 13,
+			bubbles: true, cancelable: true
+		}));
+		return true;
+	}
+	const shell = inputShellOf(sessionId);
+	if (shell !== undefined && typeof shell.submit === "function") {
+		try {
+			shell.submit();
+			return true;
+		} catch {
+			/* No mounted editor; the draft remains available for retry. */
+		}
+	}
+	return false;
+}
 /**
  * Send the composer cards with the current session draft.
  * Document cards carry their original File: it is attached through the native attachment
  * face, so the message shows a compact file chip and the model receives a one-line
  * read-only path handle instead of the extracted text. Notes are informational and
  * never merged; text-only cards (workspace references, older hosts) still merge as text.
- * @returns {boolean} true=attached/merged; false=busy or failed (cards kept)
+ * When the host stages the upload asynchronously (0.3+: sendSession rejects files that are
+ * not staged yet) the submit is held and the Enter keymap is replayed once the files are ready.
+ * @returns {boolean} true=attached/merged (submit may proceed); false=busy, failed or waiting
  */
 function mergeChipsIntoDraft(sessionId = currentSessionId()) {
 	const mine = getChipsState(sessionId).items;
@@ -53,9 +153,10 @@ function mergeChipsIntoDraft(sessionId = currentSessionId()) {
 	const fileCards = mine.filter((item) => item.file instanceof File);
 	const textCards = mine.filter((item) => item.kind !== "note" && !(item.file instanceof File));
 	let attachedNative = false;
+	let attachedIds = [];
 	if (fileCards.length > 0) {
-		const attached = attachFilesOfficially(fileCards.map((item) => item.file), sessionId);
-		if (attached === false) {
+		const attached = attachDraftFiles(fileCards.map((item) => item.file), sessionId);
+		if (attached.ok === false) {
 			setBus({
 				phase: "error",
 				label: "Could not attach the files",
@@ -63,8 +164,9 @@ function mergeChipsIntoDraft(sessionId = currentSessionId()) {
 			}, sessionId);
 			return false;
 		}
-		if (attached === true) {
+		if (attached.ok === true) {
 			attachedNative = true;
+			attachedIds = attached.ids;
 			// Those files now live in the composer draft: drop their cards so a retry cannot attach them twice.
 			const attachedKeys = new Set(fileCards.map((item) => item.key));
 			setChips(mine.filter((item) => !attachedKeys.has(item.key)), sessionId);
@@ -111,29 +213,24 @@ function mergeChipsIntoDraft(sessionId = currentSessionId()) {
 	}
 	setChips([], sessionId);
 	if (getBusState(sessionId)?.phase === "done") setBus(null, sessionId);
+	if (attachedIds.length > 0) {
+		const uploads = draftUploadsState(attachedIds);
+		if (uploads !== null && uploads.state === "pending") {
+			// Host >= 0.3 rejects a submit while files are still uploading: hold this one (the
+			// capture handlers prevent the native submit) and replay Enter once they are staged.
+			waitForUploadsThenSubmit(sessionId, attachedIds);
+			return false;
+		}
+		if (uploads !== null && uploads.state === "error") {
+			setBus({ phase: "error", label: "File upload failed", detail: uploads.message }, sessionId);
+			return false;
+		}
+	}
 	return true;
 }
 function sendChipsNow(sessionId = currentSessionId()) {
 	if (!mergeChipsIntoDraft(sessionId)) return;
-	const el = composerInput(sessionId);
-	if (el !== null) {
-		try { el.focus({ preventScroll: false }); } catch { /* Focus is best-effort. */ }
-		// Let the native keymap resolve busy queue/steer preferences and upload gates.
-		el.dispatchEvent(new KeyboardEvent("keydown", {
-			key: "Enter", code: "Enter", keyCode: 13, which: 13,
-			bubbles: true, cancelable: true
-		}));
-		return;
-	}
-	const shell = inputShellOf(sessionId);
-	if (shell !== undefined && typeof shell.submit === "function") {
-		try {
-			shell.submit();
-			return;
-		} catch {
-			/* No mounted editor; the draft remains available for retry. */
-		}
-	}
+	submitDraftNatively(sessionId);
 }
 
 async function intake(files, explicitSessionId) {

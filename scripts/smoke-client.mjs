@@ -661,6 +661,60 @@ check("pdf drop intercepted", evPdf.prevented === true && evPdf.stopped === true
   }
 }
 
+// Host >= 0.3 upload gate: sendSession rejects files that are not staged yet. A pending upload
+// holds the submit (merge returns false) and Enter is replayed once the file is ready.
+{
+  const state = await import("../src/client/session-state.js");
+  const bus = await import("../src/client/bus.js");
+  const { mergeChipsIntoDraft } = await import("../src/client/intake.js");
+  const sessionId = "upload-gate-s1";
+  const uploads = { value: {} };
+  const dispatches = [];
+  const editor = { focus() {}, dispatchEvent(event) { dispatches.push(event); return true } };
+  const originals = { document: globalThis.document, KeyboardEvent: globalThis.KeyboardEvent, HTMLTextAreaElement: globalThis.HTMLTextAreaElement };
+  let autoReady = false;
+  let nextId = 0;
+  const shell = {
+    state: { getSnapshot: () => ({ phase: "plain", draft: "用户问题" }) },
+    setDraft() {},
+    addAttachments() { return true; }
+  };
+  state.activeSession.sessionsService = { list: { getSnapshot: () => ({ current: sessionId }) }, scope: id => ({ id }) };
+  state.setActiveCtx({ conversation: {
+    fileUploads: { getSnapshot: () => uploads.value },
+    createDrafts: (_sid, files) => files.map((file, index) => {
+      const id = "up-" + (++nextId) + "-" + index;
+      uploads.value = { ...uploads.value, [id]: autoReady ? { status: "ready", receiptId: "r-" + id, file: {} } : { status: "uploading", loaded: 0 } };
+      return { id, file };
+    }),
+    releaseDraftAttachments() {},
+    input: { for: () => shell }
+  } });
+  globalThis.document = { querySelector: selector => selector.endsWith("textarea") ? null : editor };
+  globalThis.KeyboardEvent = class { constructor(type, options) { Object.assign(this, { type }, options); } };
+  globalThis.HTMLTextAreaElement = HTMLTextAreaElementStub;
+  try {
+    const file = new File(["upload body"], "doc.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    bus.addChips([{ name: "doc.xlsx", kind: "card", text: "index card", file }], sessionId);
+    const held = mergeChipsIntoDraft(sessionId);
+    check("上传未完成：提交被挂起（merge 返回 false），卡片已清除",
+      held === false && bus.getChipsState(sessionId).items.length === 0 && dispatches.length === 0);
+    uploads.value = { ...uploads.value, "up-1-0": { status: "ready", receiptId: "r1", file: {} } };
+    await new Promise(resolve => setTimeout(resolve, 450));
+    check("上传就绪后自动重放 Enter",
+      dispatches.length === 1 && dispatches[0].type === "keydown" && dispatches[0].key === "Enter");
+    // Files the host already staged do not hold the submit.
+    autoReady = true;
+    bus.addChips([{ name: "ready.xlsx", kind: "card", text: "index card", file }], sessionId);
+    check("文件已就绪：不挂起，直接提交", mergeChipsIntoDraft(sessionId) === true);
+  } finally {
+    Object.assign(globalThis, originals);
+    bus.setChips([], sessionId);
+    state.setActiveCtx(null);
+    state.activeSession.sessionsService = undefined;
+  }
+}
+
 // The host can load a replacement bundle as another classic script in the same page.
 try {
   vm.runInContext(source, context, { filename: "client-reloaded.js" });

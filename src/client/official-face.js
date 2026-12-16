@@ -24,31 +24,33 @@ function inputShellOf(sessionId) {
 }
 /**
  * 经官方面把附件挂入指定会话；旧版仅支持图片。
- * @returns {boolean|null} true=成功；false=面可用但被拒（忙）；null=面不可用
+ * Returns the created draft attachment ids so callers can follow the host upload gate.
+ * @returns {{ok: boolean|null, ids: string[]}} ok: true=成功；false=面可用但被拒（忙）；null=面不可用
  */
-function attachFilesOfficially(files, sessionId) {
+function attachDraftFiles(files, sessionId) {
 	const conversation = conversationFace();
-	if (conversation === undefined) return null;
-	if (typeof sessionId !== "string" || sessionId === "") return null;
+	if (conversation === undefined) return { ok: null, ids: [] };
+	if (typeof sessionId !== "string" || sessionId === "") return { ok: null, ids: [] };
 	if (typeof activeSession.sessionsService?.binding === "function"
-		&& activeSession.sessionsService.binding(sessionId) === undefined) return null;
+		&& activeSession.sessionsService.binding(sessionId) === undefined) return { ok: null, ids: [] };
 	const shell = inputShellOf(sessionId);
-	if (shell === undefined) return null;
+	if (shell === undefined) return { ok: null, ids: [] };
 	const modern = typeof conversation.createDrafts === "function";
 	const create = modern ? conversation.createDrafts : conversation.createDraftImages;
 	const add = modern ? shell.addAttachments : shell.addImages;
 	const release = modern ? conversation.releaseDraftAttachments : conversation.releaseDraftImages;
-	if (typeof create !== "function" || typeof add !== "function" || typeof release !== "function") return null;
-	if (!modern && files.some((file) => !NATIVE_IMAGE_TYPES.has(file.type))) return null;
+	if (typeof create !== "function" || typeof add !== "function" || typeof release !== "function") return { ok: null, ids: [] };
+	if (!modern && files.some((file) => !NATIVE_IMAGE_TYPES.has(file.type))) return { ok: null, ids: [] };
 	let created = null;
 	try {
 		created = modern ? create.call(conversation, sessionId, files) : create.call(conversation, files);
 	} catch {
-		return false;
+		return { ok: false, ids: [] };
 	}
+	const ids = created.map((attachment) => attachment.id);
 	let ok = false;
 	try {
-		ok = add.call(shell, created.map((attachment) => attachment.id)) === true;
+		ok = add.call(shell, ids) === true;
 	} catch {
 		ok = false;
 	}
@@ -58,8 +60,16 @@ function attachFilesOfficially(files, sessionId) {
 		} catch {
 			/* best-effort cleanup */
 		}
+		return { ok: false, ids: [] };
 	}
-	return ok;
+	return { ok: true, ids };
+}
+/**
+ * 经官方面把附件挂入指定会话；旧版仅支持图片。
+ * @returns {boolean|null} true=成功；false=面可用但被拒（忙）；null=面不可用
+ */
+function attachFilesOfficially(files, sessionId) {
+	return attachDraftFiles(files, sessionId).ok;
 }
 /**
  * 经官方 setDraft 把文本块并入草稿（机器正规写路径，plain 相才接受）。
@@ -80,4 +90,4 @@ function mergeDraftBlocksOfficially(blocks, sessionId) {
 }
 
 
-export { conversationFace, inputShellOf, attachFilesOfficially, mergeDraftBlocksOfficially };
+export { conversationFace, inputShellOf, attachDraftFiles, attachFilesOfficially, mergeDraftBlocksOfficially };
