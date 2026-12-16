@@ -244,17 +244,17 @@ console.log("\n== DOCX ==");
 console.log("\n== XLSX ==");
 {
   const text = await xlsxToText(fixtures.xlsx);
-  check("xlsx sheet header", text.includes("[工作表: 数据]"));
+  check("xlsx sheet header", text.includes("[Sheet: 数据]"));
   check("xlsx rows", text.includes("苹果") && text.includes("3") && text.includes("香蕉") && text.includes("5"));
-  check("xlsx second sheet", text.includes("[工作表: 备注]") && text.includes("冒烟测试"));
+  check("xlsx second sheet", text.includes("[Sheet: 备注]") && text.includes("冒烟测试"));
   writeFileSync(join(temp, "xlsx.txt"), text, "utf8");
 }
 
 console.log("\n== PPTX ==");
 {
   const text = await pptxToText(fixtures.pptx);
-  check("pptx slide 1", text.includes("[幻灯片 1]") && text.includes("标题一"));
-  check("pptx slide 2 + entities", text.includes("[幻灯片 2]") && text.includes("第二页 & 内容"));
+  check("pptx slide 1", text.includes("[Slide 1]") && text.includes("标题一"));
+  check("pptx slide 2 + entities", text.includes("[Slide 2]") && text.includes("第二页 & 内容"));
   writeFileSync(join(temp, "pptx.txt"), text, "utf8");
 }
 

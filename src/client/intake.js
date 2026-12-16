@@ -6,7 +6,7 @@ import {
   beginIntake, activeSession,
 } from "./session-state.js";
 import { setBus, addChips, setChips, getBusState, getChipsState } from "./bus.js";
-import { attachFilesOfficially, mergeDraftBlocksOfficially, inputShellOf } from "./official-face.js";
+import { attachDraftFiles, attachFilesOfficially, conversationFace, mergeDraftBlocksOfficially, inputShellOf } from "./official-face.js";
 import { convertRemote, resolveWorkspaceRef, fileToPngFile, fileToText } from "./browser-convert.js";
 
 // ---- injection into the native pipeline ------------------------------
@@ -17,8 +17,8 @@ function injectTexts(notes, sessionId = currentSessionId()) {
 		.map(({ name, text, note, raw }) => (raw
 			? `\n\n${text}`
 			: note
-				? `\n\n[附件说明: ${name}]\n${text}`
-				: `\n\n[附件: ${name}]\n${text}`))
+				? `\n\n[Attachment note: ${name}]\n${text}`
+				: `\n\n[Attachment: ${name}]\n${text}`))
 		.join("");
 	const current = el.value;
 	const next = current.trim() === "" ? blocks.replace(/^\n+/, "") : current + blocks;
@@ -38,77 +38,199 @@ function injectTexts(notes, sessionId = currentSessionId()) {
 	return true;
 }
 
-// ---- send-time merge（发送瞬间把文档卡片并入草稿，再走原生提交）----
+// ---- send-time merge（发送瞬间把卡片挂进草稿，再走原生提交）----
+/** How long to wait for the host to stage the attached files before giving up. */
+const UPLOAD_WAIT_TIMEOUT_MS = 120_000;
 /**
- * 把卡片并入当前会话草稿：官方 setDraft 优先，DOM 桥接兜底。
- * @returns {boolean} true=已并入；false=忙或失败（卡片保留）
+ * State of the host's staged uploads for the given draft attachment ids.
+ * Host >= 0.3 exposes `conversation.fileUploads` and rejects a submit while any attached file is
+ * still uploading; older hosts have no such store (and wait for uploads on their own).
+ * @returns {{state: "ready"|"pending"|"error", message?: string}|null}
  */
-function mergeChipsIntoDraft(sessionId = currentSessionId()) {
-	const mine = getChipsState(sessionId).items;
-	if (mine.length === 0) return true;
-	const blocks = mine.map((item) => (
-		item.raw ? `\n\n${item.text}`
-			: item.note ? `\n\n[附件说明: ${item.name}]\n${item.text}`
-				: `\n\n[附件: ${item.name}]\n${item.text}`
-	)).join("");
-	const official = mergeDraftBlocksOfficially(blocks, sessionId);
-	if (official !== null) {
-		if (official === false) {
-			setBus({
-				phase: "error",
-				label: "输入框正忙，卡片暂未并入",
-				detail: "等当前回复完成或命令取消后再按发送；卡片内容已保留"
-			}, sessionId);
-			return false;
+function draftUploadsState(ids) {
+	if (ids.length === 0) return null;
+	const store = conversationFace()?.fileUploads;
+	if (store === undefined || store === null || typeof store.getSnapshot !== "function") return null;
+	let snapshot;
+	try {
+		snapshot = store.getSnapshot();
+	} catch {
+		return null;
+	}
+	if (snapshot === null || typeof snapshot !== "object") return null;
+	let pending = false;
+	let message = null;
+	for (const id of ids) {
+		const upload = snapshot[id];
+		if (upload === undefined) {
+			pending = true;
+			continue;
 		}
-		setChips([], sessionId);
-		if (getBusState(sessionId)?.phase === "done") setBus(null, sessionId);
-		return true;
+		if (upload.status === "error") message = upload.message || upload.reason || "upload failed";
+		else if (upload.status !== "ready") pending = true;
 	}
-	// 回退：DOM 桥接（未发布契约；命令认领/忙态一律保留卡片）
-	const el = composerTextarea(sessionId);
-	if (el === null || el.disabled || el.readOnly) return false;
-	const phase = currentSessionPhase(sessionId);
-	if (phase === "adjudicating" || phase === "submitting" || phase === "claimed") return false;
-	const merged = injectTexts(mine.map((item) => ({
-		name: item.name,
-		text: item.text,
-		note: item.kind === "note",
-		raw: item.kind === "card" || item.kind === "ref"
-	})), sessionId);
-	if (!merged) {
-		setBus({
-			phase: "error",
-			label: "卡片内容未能并入输入框",
-			detail: "请使用卡片条的「发送」按钮重试；若仍失败，先移除卡片后手动复制内容"
-		}, sessionId);
-		return false;
-	}
-	setChips([], sessionId);
-	if (getBusState(sessionId)?.phase === "done") setBus(null, sessionId);
-	return true;
+	if (message !== null) return { state: "error", message };
+	return { state: pending ? "pending" : "ready" };
 }
-function sendChipsNow(sessionId = currentSessionId()) {
-	if (!mergeChipsIntoDraft(sessionId)) return;
+const uploadWaits = new Map();
+/** Replay the native Enter submit once every attached file has been staged (host upload gate). */
+function waitForUploadsThenSubmit(sessionId, ids) {
+	if (uploadWaits.has(sessionId)) return;
+	const token = { done: false };
+	uploadWaits.set(sessionId, token);
+	const started = Date.now();
+	const finish = (failure) => {
+		if (token.done) return;
+		token.done = true;
+		uploadWaits.delete(sessionId);
+		if (failure !== null) {
+			setBus({ phase: "error", label: "File upload failed", detail: failure }, sessionId);
+			return;
+		}
+		// Give the host a beat to re-render its composer gate (uploadsPending → false) before Enter.
+		setTimeout(() => {
+			if (!submitDraftNatively(sessionId)) {
+				setBus({
+					phase: "error",
+					label: "Could not send the message",
+					detail: "The composer is not available; press Enter to send the message again"
+				}, sessionId);
+			}
+		}, 120);
+	};
+	const tick = () => {
+		if (token.done) return;
+		const uploads = draftUploadsState(ids);
+		if (uploads === null) return finish(null);
+		if (uploads.state === "pending") {
+			if (Date.now() - started > UPLOAD_WAIT_TIMEOUT_MS) {
+				finish("The files did not finish uploading in time; press Send again once they are ready");
+				return;
+			}
+			setTimeout(tick, 120);
+			return;
+		}
+		if (uploads.state === "error") return finish(uploads.message);
+		finish(null);
+	};
+	setTimeout(tick, 0);
+}
+/** Trigger the native submit (the Enter keymap resolves the busy queue/steer preference). */
+function submitDraftNatively(sessionId = currentSessionId()) {
 	const el = composerInput(sessionId);
 	if (el !== null) {
 		try { el.focus({ preventScroll: false }); } catch { /* Focus is best-effort. */ }
-		// Let the native keymap resolve busy queue/steer preferences and upload gates.
 		el.dispatchEvent(new KeyboardEvent("keydown", {
 			key: "Enter", code: "Enter", keyCode: 13, which: 13,
 			bubbles: true, cancelable: true
 		}));
-		return;
+		return true;
 	}
 	const shell = inputShellOf(sessionId);
 	if (shell !== undefined && typeof shell.submit === "function") {
 		try {
 			shell.submit();
-			return;
+			return true;
 		} catch {
 			/* No mounted editor; the draft remains available for retry. */
 		}
 	}
+	return false;
+}
+/**
+ * Send the composer cards with the current session draft.
+ * Document cards carry their original File: it is attached through the native attachment
+ * face, so the message shows a compact file chip and the model receives a one-line
+ * read-only path handle instead of the extracted text. Notes are informational and
+ * never merged; text-only cards (workspace references, older hosts) still merge as text.
+ * When the host stages the upload asynchronously (0.3+: sendSession rejects files that are
+ * not staged yet) the submit is held and the Enter keymap is replayed once the files are ready.
+ * @returns {boolean} true=attached/merged (submit may proceed); false=busy, failed or waiting
+ */
+function mergeChipsIntoDraft(sessionId = currentSessionId()) {
+	const mine = getChipsState(sessionId).items;
+	if (mine.length === 0) return true;
+	const fileCards = mine.filter((item) => item.file instanceof File);
+	const textCards = mine.filter((item) => item.kind !== "note" && !(item.file instanceof File));
+	let attachedNative = false;
+	let attachedIds = [];
+	if (fileCards.length > 0) {
+		const attached = attachDraftFiles(fileCards.map((item) => item.file), sessionId);
+		if (attached.ok === false) {
+			setBus({
+				phase: "error",
+				label: "Could not attach the files",
+				detail: "Press Send once the current reply finishes or the command is canceled; the cards are kept"
+			}, sessionId);
+			return false;
+		}
+		if (attached.ok === true) {
+			attachedNative = true;
+			attachedIds = attached.ids;
+			// Those files now live in the composer draft: drop their cards so a retry cannot attach them twice.
+			const attachedKeys = new Set(fileCards.map((item) => item.key));
+			setChips(mine.filter((item) => !attachedKeys.has(item.key)), sessionId);
+		}
+	}
+	const textItems = attachedNative ? textCards : mine.filter((item) => item.kind !== "note");
+	if (textItems.length > 0) {
+		const blocks = textItems.map((item) => (
+			item.raw ? `\n\n${item.text}`
+				: item.note ? `\n\n[Attachment note: ${item.name}]\n${item.text}`
+					: `\n\n[Attachment: ${item.name}]\n${item.text}`
+		)).join("");
+		const official = mergeDraftBlocksOfficially(blocks, sessionId);
+		if (official !== null) {
+			if (official === false) {
+				setBus({
+					phase: "error",
+					label: "Composer is busy, cards not merged yet",
+					detail: "Press Send once the current reply finishes or the command is canceled; card content is kept"
+				}, sessionId);
+				return false;
+			}
+		} else {
+			// 回退：DOM 桥接（未发布契约；命令认领/忙态一律保留卡片）
+			const el = composerTextarea(sessionId);
+			if (el === null || el.disabled || el.readOnly) return false;
+			const phase = currentSessionPhase(sessionId);
+			if (phase === "adjudicating" || phase === "submitting" || phase === "claimed") return false;
+			const merged = injectTexts(textItems.map((item) => ({
+				name: item.name,
+				text: item.text,
+				note: item.kind === "note",
+				raw: item.kind === "card" || item.kind === "ref"
+			})), sessionId);
+			if (!merged) {
+				setBus({
+					phase: "error",
+					label: "Card content could not be merged into the composer",
+					detail: "Retry with the Send button on the card bar; if it still fails, remove the card and copy the content manually"
+				}, sessionId);
+				return false;
+			}
+		}
+	}
+	setChips([], sessionId);
+	if (getBusState(sessionId)?.phase === "done") setBus(null, sessionId);
+	if (attachedIds.length > 0) {
+		const uploads = draftUploadsState(attachedIds);
+		if (uploads !== null && uploads.state === "pending") {
+			// Host >= 0.3 rejects a submit while files are still uploading: hold this one (the
+			// capture handlers prevent the native submit) and replay Enter once they are staged.
+			waitForUploadsThenSubmit(sessionId, attachedIds);
+			return false;
+		}
+		if (uploads !== null && uploads.state === "error") {
+			setBus({ phase: "error", label: "File upload failed", detail: uploads.message }, sessionId);
+			return false;
+		}
+	}
+	return true;
+}
+function sendChipsNow(sessionId = currentSessionId()) {
+	if (!mergeChipsIntoDraft(sessionId)) return;
+	submitDraftNatively(sessionId);
 }
 
 async function intake(files, explicitSessionId) {
@@ -122,8 +244,8 @@ async function intake(files, explicitSessionId) {
 	if (sessionId === undefined || !composerReady(sessionId)) {
 		updateStatus({
 			phase: "error",
-			label: "无法接收附件",
-			detail: "请先选择/创建工作区，并等待当前回复完成后再试"
+			label: "Cannot accept attachments",
+			detail: "Select/create a workspace first, and wait for the current reply to finish before trying again"
 		});
 		return;
 	}
@@ -143,7 +265,7 @@ async function intake(files, explicitSessionId) {
 		let budgetTiered = false;
 		updateStatus({
 			phase: "working",
-			label: files.length === 1 ? `正在处理 ${files[0].name}` : `正在处理 ${files.length} 个文件`,
+			label: files.length === 1 ? `Processing ${files[0].name}` : `Processing ${files.length} files`,
 			detail: ""
 		});
 		for (const file of files) {
@@ -156,30 +278,30 @@ async function intake(files, explicitSessionId) {
 						break;
 					}
 					case "browser-image": {
-						updateStatus({ phase: "working", label: file.name, detail: "正在转换为图片…" });
+						updateStatus({ phase: "working", label: file.name, detail: "Converting to images…" });
 						const png = await fileToPngFile(file);
 						if (png !== null) images.push(png);
-						else throw new Error("图片解码失败，未附加");
+						else throw new Error("Image decoding failed, not attached");
 						break;
 					}
 					case "text": {
 						// 超过主机转存上限：无法零拷贝、也无法上传（零拷贝哈希会读
 						// 整个文件，>16MB 时成本过高，直接拒绝）
 						if (file.size > MAX_CACHE_BYTES) {
-							throw new Error(`文件过大（超过 ${Math.round(MAX_CACHE_BYTES / 1024 / 1024)}MB），未附加`);
+							throw new Error(`File too large (over ${Math.round(MAX_CACHE_BYTES / 1024 / 1024)}MB), not attached`);
 						}
 						// 工作区零拷贝（P2-1）：较大文本文件先按「名 + 大小 + 完整
 						// SHA-256」解析同源路径，命中则挂「引用」卡片，不读内容、
 						// 不上传字节，模型用 read 工具读取。
 						if (file.size > 512 * 1024) {
-							updateStatus({ phase: "working", label: file.name, detail: "正在校验工作区同源文件…" });
+							updateStatus({ phase: "working", label: file.name, detail: "Checking for the same file in the workspace…" });
 							const ref = await resolveWorkspaceRef(file, cwd, sessionId, signal);
 							if (ref !== null) {
 								chips.push({
 									name: file.name,
 									kind: "ref",
-									text: `[附件引用: ${file.name}]\n工作区文件: ${ref}\n（内容未上传；用 read 工具按行读取，行号即出处坐标）`,
-									tagExtra: "引用"
+									text: `[Attachment reference: ${file.name}]\nWorkspace file: ${ref}\n(Content not uploaded; use the read tool to read it by line, where line numbers are the source coordinates)`,
+									tagExtra: "Reference"
 								});
 								break;
 							}
@@ -187,10 +309,10 @@ async function intake(files, explicitSessionId) {
 						// ≤2MB：本地解码判断直插还是转存；2–16MB：本地不再解码
 						// （避免大文本拖慢浏览器），直接交主机 text-cache 全量落盘。
 						if (file.size <= MAX_TEXT_BYTES) {
-							updateStatus({ phase: "working", label: file.name, detail: "正在读取文本…" });
+							updateStatus({ phase: "working", label: file.name, detail: "Reading text…" });
 							const text = await fileToText(file);
 							if (text.length <= directLimit) {
-								chips.push({ name: file.name, kind: "text", text });
+								chips.push({ name: file.name, kind: "text", text, file });
 								break;
 							}
 							// 超过上下文预算：上传主机落盘 + 索引卡，杜绝顶爆上下文
@@ -198,7 +320,7 @@ async function intake(files, explicitSessionId) {
 							updateStatus({
 								phase: "working",
 								label: file.name,
-								detail: text.length <= DIRECT_TEXT_CHARS ? "上下文余量不足，正在转存并生成索引…" : "文档较大，正在转存并生成索引…"
+								detail: text.length <= DIRECT_TEXT_CHARS ? "Low context, spilling to cache and building an index…" : "Large document, spilling to cache and building an index…"
 							});
 							const cached = await convertRemote(file, "text-cache", cwd, sessionId, directLimit, { signal });
 							if (cached.kind === "index") {
@@ -206,24 +328,26 @@ async function intake(files, explicitSessionId) {
 									name: file.name,
 									kind: "card",
 									text: cached.card,
-									tagExtra: text.length <= DIRECT_TEXT_CHARS ? "余量不足" : undefined
+									file,
+									chars: cached.charCount ?? cached.card.length,
+									tagExtra: text.length <= DIRECT_TEXT_CHARS ? "Low context" : undefined
 								});
 							} else if (cached.kind === "text") {
-								chips.push({ name: file.name, kind: "text", text: cached.text });
+								chips.push({ name: file.name, kind: "text", text: cached.text, file, chars: cached.charCount ?? cached.text.length });
 							} else {
-								throw new Error("长文本转存失败");
+								throw new Error("Failed to spill the long text to cache");
 							}
 							break;
 						}
 						// 2MB < size ≤ 16MB：直接交主机（工作区外的大文本也能完整转存）
-						updateStatus({ phase: "working", label: file.name, detail: "文档较大，正在上传转存并生成索引…" });
+						updateStatus({ phase: "working", label: file.name, detail: "Large document, uploading, spilling to cache and building an index…" });
 						const cached = await convertRemote(file, "text-cache", cwd, sessionId, directLimit, { signal });
 						if (cached.kind === "index") {
-							chips.push({ name: file.name, kind: "card", text: cached.card });
+							chips.push({ name: file.name, kind: "card", text: cached.card, file, chars: cached.charCount ?? cached.card.length });
 						} else if (cached.kind === "text") {
-							chips.push({ name: file.name, kind: "text", text: cached.text });
+							chips.push({ name: file.name, kind: "text", text: cached.text, file, chars: cached.charCount ?? cached.text.length });
 						} else {
-							throw new Error("长文本转存失败");
+							throw new Error("Failed to spill the long text to cache");
 						}
 						break;
 					}
@@ -240,7 +364,7 @@ async function intake(files, explicitSessionId) {
 						updateStatus({
 							phase: "working",
 							label: file.name,
-							detail: kind === "pdf" ? "正在提取文字层…" : "正在提取文本…"
+							detail: kind === "pdf" ? "Extracting the text layer…" : "Extracting text…"
 						});
 						// PDF 走主机 job 通道：轮询页级进度（渲染/OCR 页号）；其余仅上传进度
 						const jobId = kind === "pdf" ? `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : undefined;
@@ -260,7 +384,7 @@ async function intake(files, explicitSessionId) {
 						try {
 							result = await convertRemote(file, kind, cwd, sessionId, directLimit, {
 								jobId, signal,
-								onUploadPercent: (pct) => updateStatus({ phase: "working", label: file.name, detail: `上传中 ${pct}%` })
+								onUploadPercent: (pct) => updateStatus({ phase: "working", label: file.name, detail: `Uploading ${pct}%` })
 							});
 						} finally {
 							if (pollTimer !== null) clearInterval(pollTimer);
@@ -274,17 +398,19 @@ async function intake(files, explicitSessionId) {
 							}
 						} else if (result.kind === "text") {
 							const isVision = typeof result.engine === "string" && result.engine.includes("deepseek");
-							chips.push({ name: file.name, kind: "text", text: result.text, tagExtra: [isVision ? "视觉" : null, result.coverage?.status === "missing-text-pages" ? "待核对" : null].filter(Boolean).join("·") || undefined });
+							chips.push({ name: file.name, kind: "text", text: result.text, file, chars: result.charCount ?? result.text.length, tagExtra: [isVision ? "Vision" : null, result.coverage?.status === "missing-text-pages" ? "Needs review" : null].filter(Boolean).join("·") || undefined });
 						} else if (result.kind === "index") {
 							if (result.tierReason === "budget") budgetTiered = true;
 							const isVision = typeof result.engine === "string" && result.engine.includes("deepseek");
-							const visionTag = isVision ? "视觉" : undefined;
-							const budgetTag = result.tierReason === "budget" ? "余量不足" : undefined;
-							const tagExtra = [visionTag, budgetTag, result.coverage?.status === "missing-text-pages" ? "待核对" : null].filter(Boolean).join("·") || undefined;
+							const visionTag = isVision ? "Vision" : undefined;
+							const budgetTag = result.tierReason === "budget" ? "Low context" : undefined;
+							const tagExtra = [visionTag, budgetTag, result.coverage?.status === "missing-text-pages" ? "Needs review" : null].filter(Boolean).join("·") || undefined;
 							chips.push({
 								name: file.name,
 								kind: "card",
 								text: result.card,
+								file,
+								chars: result.charCount ?? result.card.length,
 								tagExtra,
 								preview: result.hasPageImages === true && typeof result.id === "string" ? { id: result.id, pageCount: result.pageCount ?? 0 } : null
 							});
@@ -292,10 +418,10 @@ async function intake(files, explicitSessionId) {
 						break;
 					}
 					case "tiff": {
-						updateStatus({ phase: "working", label: file.name, detail: "正在转换为图片…" });
+						updateStatus({ phase: "working", label: file.name, detail: "Converting to images…" });
 						const result = await convertRemote(file, kind, cwd, sessionId, directLimit, {
 							signal,
-							onUploadPercent: (pct) => updateStatus({ phase: "working", label: file.name, detail: `上传中 ${pct}%` })
+							onUploadPercent: (pct) => updateStatus({ phase: "working", label: file.name, detail: `Uploading ${pct}%` })
 						});
 						if (result.kind === "images") {
 							for (const image of result.images) {
@@ -305,7 +431,7 @@ async function intake(files, explicitSessionId) {
 								chips.push({ name: file.name, kind: "note", text: result.warnings.join("\n") });
 							}
 						} else if (result.kind === "error") {
-							throw new Error(result.error?.message ?? "TIFF 转换失败");
+							throw new Error(result.error?.message ?? "TIFF conversion failed");
 						}
 						break;
 					}
@@ -332,7 +458,7 @@ async function intake(files, explicitSessionId) {
 				? null : attachFilesOfficially(attachments, sessionId);
 			let attached = attach();
 			if (attached === false) {
-				updateStatus({ phase: "working", label: "附件已就绪", detail: "等待原会话空闲后附加…" });
+				updateStatus({ phase: "working", label: "Attachments ready", detail: "Waiting for the original session to be idle before attaching…" });
 				await waitForSessionIdle(sessionId, 15_000, signal);
 				if (signal.aborted || seq !== peekIntakeSeq(sessionId)) return;
 				attached = attach();
@@ -342,30 +468,30 @@ async function intake(files, explicitSessionId) {
 			} else {
 				failedNames.push(...attachments.map((file) => file.name));
 				firstError ??= attached === null
-					? "原会话的附件接口不可用，未附加；请回到原会话重试或使用原生上传按钮"
-					: "原会话未接受附件，请稍后重试";
+					? "The attachment API of the original session is unavailable, not attached; go back to the original session and retry, or use the native upload button"
+					: "The original session did not accept the attachments, try again later";
 			}
 		}
 		if (chips.length > 0) addChips(chips, sessionId);
 		const parts = [];
-		if (attachedCount > 0) parts.push(`${attachedCount} 个原生附件`);
-		if (chips.length > 0) parts.push(`${chips.length} 个文档卡片`);
+		if (attachedCount > 0) parts.push(`${attachedCount} native attachment(s)`);
+		if (chips.length > 0) parts.push(`${chips.length} document card(s)`);
 		if (parts.length === 0 && failedNames.length > 0) {
-			updateStatus({ phase: "error", label: "附件处理失败", detail: firstError ?? "转换失败" });
+			updateStatus({ phase: "error", label: "Attachment processing failed", detail: firstError ?? "Conversion failed" });
 			return;
 		}
 		updateStatus({
 			phase: failedNames.length > 0 ? "error" : "done",
 			label: parts.length > 0
-				? `已挂载 ${parts.join("、")}${failedNames.length > 0 ? `；${failedNames.length} 个文件失败` : ""}，输入框保持干净，发送时自动并入消息`
-				: "附件处理完成",
-			detail: firstError ?? (budgetTiered ? "部分文档因上下文余量不足转为索引卡（可用 read 工具按需读取，或 /attach full 并入全文）" : "")
+				? `Mounted ${parts.join(", ")}${failedNames.length > 0 ? `; ${failedNames.length} file(s) failed` : ""}, the composer stays clean, and everything is merged into the message when you send`
+				: "Attachment processing complete",
+			detail: firstError ?? (budgetTiered ? "Some documents became index cards because of low context (read them on demand with the read tool, or use /attach full to merge the full text)" : "")
 		});
 	} catch (error) {
-		updateStatus({ phase: "error", label: "附件处理失败", detail: error instanceof Error ? error.message : String(error) });
+		updateStatus({ phase: "error", label: "Attachment processing failed", detail: error instanceof Error ? error.message : String(error) });
 	} finally {
 		if (operation?.signal.aborted && seq === peekIntakeSeq(sessionId) && getBusState(sessionId)?.phase === "working") {
-			setBus({ phase: "error", label: "附件处理已取消", detail: "请回到原会话重新添加文件" }, sessionId);
+			setBus({ phase: "error", label: "Attachment processing canceled", detail: "Go back to the original session and add the files again" }, sessionId);
 		}
 		operation?.release();
 	}

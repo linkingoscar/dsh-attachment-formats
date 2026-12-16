@@ -6,7 +6,7 @@ function loadImage(url) {
 	return new Promise((resolve, reject) => {
 		const img = new Image();
 		img.onload = () => resolve(img);
-		img.onerror = () => reject(new Error("图片解码失败"));
+		img.onerror = () => reject(new Error("Image decoding failed"));
 		img.src = url;
 	});
 }
@@ -83,7 +83,7 @@ function countReplacement(text) {
 }
 async function fileToText(file) {
 	if (file.size > MAX_TEXT_BYTES) {
-		throw new Error(`文本文件过大（超过 ${Math.round(MAX_TEXT_BYTES / 1024 / 1024)}MB），未附加`);
+		throw new Error(`Text file too large (over ${Math.round(MAX_TEXT_BYTES / 1024 / 1024)}MB), not attached`);
 	}
 	const bytes = new Uint8Array(await file.arrayBuffer());
 	const head = bytes.subarray(0, Math.min(8192, bytes.length));
@@ -92,7 +92,7 @@ async function fileToText(file) {
 		if (byte === 0) nuls += 1;
 	}
 	if (nuls > head.length * 0.02) {
-		throw new Error("文件看起来是二进制内容，未按文本附加");
+		throw new Error("File looks like binary content, not attached as text");
 	}
 	let text = new TextDecoder("utf-8").decode(bytes);
 	const utf8Broken = countReplacement(text);
@@ -105,7 +105,7 @@ async function fileToText(file) {
 		}
 	}
 	if (text.length > MAX_TEXT_CHARS) {
-		text = `${text.slice(0, MAX_TEXT_CHARS)}\n…[内容过长，已截断]`;
+		text = `${text.slice(0, MAX_TEXT_CHARS)}\n…[Content too long, truncated]`;
 	}
 	return text;
 }
@@ -174,16 +174,16 @@ async function convertRemote(file, kind, cwd, sessionId, directLimit, hooks = {}
 			xhr.send(file);
 		});
 	} catch {
-		throw new Error("转换服务不可用（主机插件未加载？）");
+		throw new Error("Conversion service unavailable (host plugin not loaded?)");
 	}
-	if (!response.ok) throw new Error(`转换服务错误 (HTTP ${response.status})`);
+	if (!response.ok) throw new Error(`Conversion service error (HTTP ${response.status})`);
 	const payload = JSON.parse(response.text);
 	if (!payload || payload.ok !== true) {
-		throw new Error(payload?.error?.message ?? "转换服务返回异常");
+		throw new Error(payload?.error?.message ?? "Conversion service returned an error");
 	}
 	const result = Array.isArray(payload.results) ? payload.results[0] : null;
-	if (result === null || result === undefined) throw new Error("转换服务未返回结果");
-	if (result.kind === "error") throw new Error(result.error?.message ?? "转换失败");
+	if (result === null || result === undefined) throw new Error("Conversion service returned no result");
+	if (result.kind === "error") throw new Error(result.error?.message ?? "Conversion failed");
 	return result;
 }
 

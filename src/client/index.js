@@ -56,7 +56,7 @@ window.__ModuleLoader__.load({
 					const text = event.clipboardData?.getData("text/plain") ?? "";
 					const sessionId = eventSessionId(event.target);
 					void intake(files, sessionId ?? "");
-					if (sessionId !== undefined && text.trim() !== "") addChips([{ name: "剪贴板", text, kind: "text" }], sessionId);
+					if (sessionId !== undefined && text.trim() !== "") addChips([{ name: "Clipboard", text, kind: "text" }], sessionId);
 				};
 				// 发送瞬间把文档卡片并入草稿（Enter 提交 / 主按钮点击），随后由原生提交发送
 				const onKeyDownCapture = (event) => {
@@ -118,7 +118,7 @@ window.__ModuleLoader__.load({
 				name: "settings.plugins.tab",
 				id: "attach-cache",
 				order: 50,
-				label: "附件缓存"
+				label: "Attachment cache"
 			}, CacheSettings));
 		}
 

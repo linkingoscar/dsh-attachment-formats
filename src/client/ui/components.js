@@ -27,7 +27,7 @@ function PreviewLightbox({ preview, onClose, sessionId }) {
 					.filter((name) => /^pages\/p\d+\.(png|jpg)$/.test(name))
 					.sort();
 				if (!alive) return;
-				if (pages.length === 0) throw new Error("该文档没有可预览的页面图");
+				if (pages.length === 0) throw new Error("This document has no page images to preview");
 				setState({ loading: false, pages, idx: 0, error: null });
 			} catch (error) {
 				if (alive) setState({ loading: false, pages: [], idx: 0, error: error instanceof Error ? error.message : String(error) });
@@ -49,23 +49,23 @@ function PreviewLightbox({ preview, onClose, sessionId }) {
 		className: "dshaf-lightbox",
 		onClick: onClose,
 		role: "dialog",
-		"aria-label": `预览 ${preview.id}`,
+		"aria-label": `Preview ${preview.id}`,
 		children: [
 			jsxs("div", {
 				className: "dshaf-lightbox-body",
 				onClick: (e) => e.stopPropagation(),
 				children: [
 					jsxs("div", { className: "dshaf-lightbox-head", children: [
-						jsx("span", { children: state.loading ? "加载中…" : state.error !== null ? state.error : `第 ${state.idx + 1} / ${state.pages.length} 页` }),
-						jsx("button", { type: "button", className: "dshaf-lightbox-close", "aria-label": "关闭预览", onClick: onClose, children: "✕" })
+						jsx("span", { children: state.loading ? "Loading…" : state.error !== null ? state.error : `Page ${state.idx + 1} / ${state.pages.length}` }),
+						jsx("button", { type: "button", className: "dshaf-lightbox-close", "aria-label": "Close preview", onClick: onClose, children: "✕" })
 					] }),
 					state.loading || state.error !== null
 						? null
-						: jsx("img", { className: "dshaf-lightbox-img", src: fileUrl(preview.id, pageName, sessionId), alt: `第 ${state.idx + 1} 页` }),
+						: jsx("img", { className: "dshaf-lightbox-img", src: fileUrl(preview.id, pageName, sessionId), alt: `Page ${state.idx + 1}` }),
 					state.error === null && state.pages.length > 1
 						? jsxs("div", { className: "dshaf-lightbox-nav", children: [
-							jsx("button", { type: "button", disabled: state.idx === 0, onClick: () => setState((s) => ({ ...s, idx: s.idx - 1 })), children: "上一页" }),
-							jsx("button", { type: "button", disabled: state.idx >= state.pages.length - 1, onClick: () => setState((s) => ({ ...s, idx: s.idx + 1 })), children: "下一页" })
+							jsx("button", { type: "button", disabled: state.idx === 0, onClick: () => setState((s) => ({ ...s, idx: s.idx - 1 })), children: "Previous page" }),
+							jsx("button", { type: "button", disabled: state.idx >= state.pages.length - 1, onClick: () => setState((s) => ({ ...s, idx: s.idx + 1 })), children: "Next page" })
 						] })
 						: null
 				]
@@ -76,16 +76,16 @@ function PreviewLightbox({ preview, onClose, sessionId }) {
 
 // ---- attachment dock：文档卡片条 + 状态条 -------------------------------
 function ChipPill({ item, onPreview, sessionId }) {
-	const tag = item.kind === "card" ? "索引" : item.kind === "note" ? "说明" : item.kind === "ref" ? "引用" : "全文";
+	const tag = item.kind === "card" ? "Index" : item.kind === "note" ? "Note" : item.kind === "ref" ? "Reference" : "Full text";
 	const base = item.chars >= 1000
-		? `${(item.chars / 1000).toFixed(1)}k 字符 · ${tag}`
-		: `${item.chars} 字符 · ${tag}`;
+		? `${(item.chars / 1000).toFixed(1)}k chars · ${tag}`
+		: `${item.chars} chars · ${tag}`;
 	const meta = item.tagExtra === undefined ? base : `${base} · ${item.tagExtra}`;
 	const icon = item.kind === "card" ? "🗂" : item.kind === "ref" ? "📎" : "📄";
 	const clickable = item.kind === "card" && item.preview !== null && item.preview !== undefined;
 	return jsxs("div", {
 		className: clickable ? "dshaf-chip dshaf-chip-clickable" : "dshaf-chip",
-		title: clickable ? `${item.name}（${tag}）— 点击预览页面图` : `${item.name}（${tag}）`,
+		title: clickable ? `${item.name} (${tag}) — click to preview page images` : `${item.name} (${tag})`,
 		role: clickable ? "button" : undefined,
 		tabIndex: clickable ? 0 : undefined,
 		onClick: clickable ? () => onPreview(item.preview) : undefined,
@@ -102,8 +102,8 @@ function ChipPill({ item, onPreview, sessionId }) {
 			jsx("button", {
 				type: "button",
 				className: "dshaf-chip-remove",
-				"aria-label": `移除 ${item.name}`,
-				title: "移除",
+				"aria-label": `Remove ${item.name}`,
+				title: "Remove",
 				onClick: (e) => { e.stopPropagation(); removeChip(item.key, sessionId); },
 				children: "✕"
 			})
@@ -131,14 +131,14 @@ function AttachDock({ sessionId }) {
 				? jsxs("div", {
 					className: "dshaf-chipbar",
 					children: [
-						jsx("span", { className: "dshaf-chipbar-hint", children: "附件" }),
+						jsx("span", { className: "dshaf-chipbar-hint", children: "Attachments" }),
 						...mine.map((item) => jsx(ChipPill, { item, onPreview: setPreviewItem, sessionId }, item.key)),
 						jsx("button", {
 							type: "button",
 							className: "dshaf-chip-send",
-							title: "把文档卡片并入消息并发送",
+							title: "Merge the document cards into the message and send",
 							onClick: () => sendChipsNow(sessionId),
-							children: "发送"
+							children: "Send"
 						})
 					]
 				}, "chips")
@@ -170,7 +170,7 @@ function AttachDock({ sessionId }) {
 								? jsx("button", {
 									type: "button",
 									className: "dshaf-close",
-									"aria-label": "关闭提示",
+									"aria-label": "Close notice",
 									onClick: () => setBus(null, sessionId),
 									children: "✕"
 								})
@@ -207,14 +207,14 @@ function AttachButton({ sessionId }) {
 				}
 			}),
 			jsx(Tooltip, {
-				label: "添加附件（图片 / PDF / Word / Excel / PPT / 文本·代码）",
+				label: "Add attachment (image / PDF / Word / Excel / PPT / text · code)",
 				side: "top",
 				delayMs: 500,
 				children: jsx("button", {
 					type: "button",
 					className: "dshaf-btn",
-					"aria-label": "添加附件",
-					title: sessionId === undefined ? "添加附件" : undefined,
+					"aria-label": "Add attachment",
+					title: sessionId === undefined ? "Add attachment" : undefined,
 					onMouseDown: (event) => {
 						event.preventDefault();
 					},

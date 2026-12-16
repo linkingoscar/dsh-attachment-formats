@@ -243,7 +243,7 @@ check("pdf drop intercepted", evPdf.prevented === true && evPdf.stopped === true
   keydowns[0].fn({ key: "Enter", shiftKey: false, target: textarea });
   check(
     "Enter 合并：草稿含附件标记与内容",
-    textarea.value.includes("[附件: 测试.md]") && textarea.value.includes("这是附件正文内容")
+    textarea.value.includes("[Attachment: 测试.md]") && textarea.value.includes("这是附件正文内容")
   );
   const afterFirst = textarea.value;
   keydowns[0].fn({ key: "Enter", shiftKey: false, target: textarea });
@@ -317,7 +317,7 @@ check("pdf drop intercepted", evPdf.prevented === true && evPdf.stopped === true
 	keydowns[0].fn({ key: "Enter", shiftKey: false, target: queriedTextarea });
 	check(
 		"官方 setDraft 合并：textarea 保持不变（未走 DOM 桥接）",
-		setDraftCalls.length === 1 && String(setDraftCalls[0]).includes("[附件: 官方.md]") && queriedTextarea.value === textareaBefore,
+		setDraftCalls.length === 1 && String(setDraftCalls[0]).includes("[Attachment: 官方.md]") && queriedTextarea.value === textareaBefore,
 		`setDraftCalls=${setDraftCalls.length}`
 	);
 
@@ -341,7 +341,7 @@ check("pdf drop intercepted", evPdf.prevented === true && evPdf.stopped === true
 	keydowns[0].fn({ key: "Enter", shiftKey: false, target: lexicalChild });
 	check(
 		"v0.1.2 Lexical 输入框：附件接收并经官方 setDraft 合并",
-		setDraftCalls.length === 2 && String(setDraftCalls[1]).includes("[附件: Lexical.md]")
+		setDraftCalls.length === 2 && String(setDraftCalls[1]).includes("[Attachment: Lexical.md]")
 	);
 	queriedComposerInput = null;
 	delete ctx.conversation;
@@ -546,7 +546,7 @@ check("pdf drop intercepted", evPdf.prevented === true && evPdf.stopped === true
   try {
     await intake([fakeImageFile], "status-s1");
     check("拒绝挂载不谎报成功", bus.getBusState("status-s1")?.phase === "error"
-      && !bus.getBusState("status-s1").label.includes("已挂载"));
+      && !bus.getBusState("status-s1").label.includes("Mounted"));
     bus.addChips([{ name: "other.md", text: "另一会话" }], "status-s2");
     bus.setBus({ phase: "working", label: "另一会话进度" }, "status-s2");
     await intake([fakeImageFile, { name: "kept.md", type: "text/markdown", size: 8,
@@ -595,7 +595,7 @@ check("pdf drop intercepted", evPdf.prevented === true && evPdf.stopped === true
       bus.addChips([{ name: "attached.md", text: "正文" }], sessionId);
       sendChipsNow();
       check(`卡片发送交由原生按键处理（${mode}）`, submitted?.mode === mode
-        && submitted.draft === "说明\n\n[附件: attached.md]\n正文" && directSubmits === 0
+        && submitted.draft === "说明\n\n[Attachment: attached.md]\n正文" && directSubmits === 0
         && bus.getChipsState(sessionId).items.length === 0);
     }
     phase = "claimed";
@@ -607,6 +607,106 @@ check("pdf drop intercepted", evPdf.prevented === true && evPdf.stopped === true
     mounted = null;
     sendChipsNow();
     check("输入框未挂载时仍可通过官方提交面发送已合并草稿", directSubmits === 1 && draft.includes("保留"));
+  } finally {
+    Object.assign(globalThis, originals);
+    bus.setChips([], sessionId);
+    state.setActiveCtx(null);
+    state.activeSession.sessionsService = undefined;
+  }
+}
+
+// Document cards that carry the original File are attached natively; the extracted text is
+// not merged into the message draft (the model reads the saved read-only file path).
+{
+  const state = await import("../src/client/session-state.js");
+  const bus = await import("../src/client/bus.js");
+  const { mergeChipsIntoDraft } = await import("../src/client/intake.js");
+  const sessionId = "native-file-s1";
+  const batches = [];
+  const added = [];
+  let draft = "用户问题";
+  const shell = {
+    state: { getSnapshot: () => ({ phase: "plain", draft }) },
+    setDraft: text => { draft = text; },
+    addAttachments: ids => { added.push({ sessionId, ids }); return true; }
+  };
+  state.activeSession.sessionsService = { list: { getSnapshot: () => ({ current: sessionId }) }, scope: id => ({ id }) };
+  state.setActiveCtx({ conversation: {
+    createDrafts: (sid, files) => {
+      batches.push({ sessionId: sid, files });
+      return files.map((file, index) => ({ id: "file-" + index, file }));
+    },
+    releaseDraftAttachments() {},
+    input: { for: () => shell }
+  } });
+  try {
+    const file = new File(["document body"], "doc.docx", { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+    bus.addChips([{ name: "doc.docx", kind: "card", text: "index card text", file }], sessionId);
+    const ok = mergeChipsIntoDraft(sessionId);
+    check("文件卡片经原生命中挂载文件，不把抽取文本并入草稿",
+      ok === true && batches.length === 1 && batches[0].sessionId === sessionId
+      && batches[0].files.length === 1 && batches[0].files[0] === file
+      && added.length === 1 && added[0].ids.join(",") === "file-0"
+      && draft === "用户问题" && bus.getChipsState(sessionId).items.length === 0);
+    mergeChipsIntoDraft(sessionId);
+    check("挂载后卡片已清除，重试不会重复附加文件", batches.length === 1 && added.length === 1 && draft === "用户问题");
+    // Text-only cards (no original file) still go through the draft as before.
+    bus.addChips([{ name: "ref.md", kind: "ref", text: "[Attachment reference: ref.md]\nWorkspace file: ref.md" }], sessionId);
+    mergeChipsIntoDraft(sessionId);
+    check("无原文件的纯文本卡片仍并入草稿", draft.includes("[Attachment: ref.md]") && draft.includes("Workspace file: ref.md"));
+  } finally {
+    bus.setChips([], sessionId);
+    state.setActiveCtx(null);
+    state.activeSession.sessionsService = undefined;
+  }
+}
+
+// Host >= 0.3 upload gate: sendSession rejects files that are not staged yet. A pending upload
+// holds the submit (merge returns false) and Enter is replayed once the file is ready.
+{
+  const state = await import("../src/client/session-state.js");
+  const bus = await import("../src/client/bus.js");
+  const { mergeChipsIntoDraft } = await import("../src/client/intake.js");
+  const sessionId = "upload-gate-s1";
+  const uploads = { value: {} };
+  const dispatches = [];
+  const editor = { focus() {}, dispatchEvent(event) { dispatches.push(event); return true } };
+  const originals = { document: globalThis.document, KeyboardEvent: globalThis.KeyboardEvent, HTMLTextAreaElement: globalThis.HTMLTextAreaElement };
+  let autoReady = false;
+  let nextId = 0;
+  const shell = {
+    state: { getSnapshot: () => ({ phase: "plain", draft: "用户问题" }) },
+    setDraft() {},
+    addAttachments() { return true; }
+  };
+  state.activeSession.sessionsService = { list: { getSnapshot: () => ({ current: sessionId }) }, scope: id => ({ id }) };
+  state.setActiveCtx({ conversation: {
+    fileUploads: { getSnapshot: () => uploads.value },
+    createDrafts: (_sid, files) => files.map((file, index) => {
+      const id = "up-" + (++nextId) + "-" + index;
+      uploads.value = { ...uploads.value, [id]: autoReady ? { status: "ready", receiptId: "r-" + id, file: {} } : { status: "uploading", loaded: 0 } };
+      return { id, file };
+    }),
+    releaseDraftAttachments() {},
+    input: { for: () => shell }
+  } });
+  globalThis.document = { querySelector: selector => selector.endsWith("textarea") ? null : editor };
+  globalThis.KeyboardEvent = class { constructor(type, options) { Object.assign(this, { type }, options); } };
+  globalThis.HTMLTextAreaElement = HTMLTextAreaElementStub;
+  try {
+    const file = new File(["upload body"], "doc.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    bus.addChips([{ name: "doc.xlsx", kind: "card", text: "index card", file }], sessionId);
+    const held = mergeChipsIntoDraft(sessionId);
+    check("上传未完成：提交被挂起（merge 返回 false），卡片已清除",
+      held === false && bus.getChipsState(sessionId).items.length === 0 && dispatches.length === 0);
+    uploads.value = { ...uploads.value, "up-1-0": { status: "ready", receiptId: "r1", file: {} } };
+    await new Promise(resolve => setTimeout(resolve, 450));
+    check("上传就绪后自动重放 Enter",
+      dispatches.length === 1 && dispatches[0].type === "keydown" && dispatches[0].key === "Enter");
+    // Files the host already staged do not hold the submit.
+    autoReady = true;
+    bus.addChips([{ name: "ready.xlsx", kind: "card", text: "index card", file }], sessionId);
+    check("文件已就绪：不挂起，直接提交", mergeChipsIntoDraft(sessionId) === true);
   } finally {
     Object.assign(globalThis, originals);
     bus.setChips([], sessionId);
